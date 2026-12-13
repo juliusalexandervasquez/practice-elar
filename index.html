@@ -96,10 +96,13 @@ body{background:var(--bg)}
           <span>Text size</span><button type="button" class="secondary" id="smaller" aria-label="Decrease text size">A−</button><button type="button" class="secondary" id="larger" aria-label="Increase text size">A+</button>
         </div>
         <details class="panel" style="min-height:0;max-height:none;margin-bottom:15px">
-<summary style="cursor:pointer;font-weight:bold">Short constructed response · Write and save</summary>
+<summary id="responseLabel" style="cursor:pointer;font-weight:bold">Short constructed response · Write and check your answer</summary>
 <p id="task"></p><textarea id="writing" rows="6" style="width:100%" aria-label="Short response"></textarea>
 <p>Check your work. Did you answer the question, cite a specific detail and explain how it supports your answer?</p>
-<button id="saveWork">Download current response and scores</button> <small>For teacher review. Download before leaving this page.</small></details>
+<p><button type="button" id="checkResponse">Score my response</button></p>
+<div id="responseFeedback" class="notice" role="status" aria-live="polite" hidden></div>
+<p><small>Practice estimate only. This checker looks for words and phrases. It can miss valid answers or give credit for incorrect ideas. Your teacher can review your reasoning. Revise and check again as often as you like.</small></p>
+<button class="secondary" id="saveWork">Download current response and scores</button> <small>For teacher review. Download before leaving this page.</small></details>
 <div id="split" class="split">
           <section id="passage" class="panel passage" aria-label="Reading passage" tabindex="0"></section>
           <section id="question" class="panel" aria-label="Practice question"></section>
@@ -201,7 +204,14 @@ function gradeSet(set, answers) {
     if ("answer" in key) return {correct:answer === key.answer, model:set.view.questions[index].choices[key.answer], explanation:key.explanation};
     const trimmed = answer.trim();
     const correct = /^\p{Lu}/u.test(trimmed) && trimmed.endsWith(".") && [key.model, ...key.accepted].some(value => normalize(value) === normalize(answer));
-    return {correct, model:key.model, explanation:key.explanation};
+    let tip=key.explanation;
+    if(!correct){
+      if(!/^\p{Lu}/u.test(trimmed))tip+=" Begin with a capital letter.";
+      if(!trimmed.endsWith("."))tip+=" Finish with a period.";
+      if(/[.!?]\s+[A-Z]/.test(trimmed))tip+=" Combine the ideas into one sentence.";
+      tip+=" This checker matches stored versions. A different correct sentence may need teacher review.";
+    }
+    return {correct,model:key.model,explanation:tip};
   });
 }
 
@@ -302,6 +312,7 @@ function submit(lane) {
     render(true);
     return;
   }
+  if(el("writing").value.trim())checkWriting();
   state.busy = true; state.error = "";
   render();
   const set = setFor({grade:state.grade,section:state.active,day:state.day,attempt:lane.attempt});
@@ -314,6 +325,68 @@ function submit(lane) {
   render(true);
 }
 
+const guides={
+"The Last Screw7":[/reluct|resist|sad|fear|worr|afraid|hesitat|stall|avoid|delay|nervous|dread|upset|unhappy|doesn.t want|didn.t want|unsure|uncertain|lose|losing/,/accept|excit|eager|hope|embrac|optimis|positive|happy|willing|look.*forward|realiz|understand|join|ride along|help.*dad|still.*together/,/stripped|second screw|ride along|tickets|swung|door twice|rang.*bell|ring.*bell|bell.*van/,"Describe the narrator’s feelings both before and after Dad offers the keys.","Use the excuse about the screw or a specific action at the van."],
+"The Last Screw8":[/bell|ring|sound/,/tradition|connection|bond|memory|memories|continu|preserv|remain|keep|carry|carri|survive|past|same|change.*(lose|loss)|still.*together/,/soup|lunch|peña|pena\b|twice|argument of rings|bell.*van|van.*bell|back door|rings.*door/,"Connect the bell to a theme about what families can keep through change.","Compare the sound of a lunch delivery at the shop with the ending in the van."],
+"What the Tally Missed7":[/wait|time|longer|minutes|sun|shade/,/west|bus riders|bus stop|fewer people|small.*group/,/96|ninety.six|24|twenty.four|63|sixty.three|two other|other schools|bus.*(late|last|first|stop|delay)|each minute|every minute|four times|almost immediately/,"Explain why the smaller group at the west gate needed shade.","Use the bus schedule or one of the waiting counts."],
+"What the Tally Missed8":[/cross|traffic|number of people|how many|first (survey|count)|crowd|east|footfall/,/wait|duration|time spent|how long|minutes/,/96|ninety.six|24|twenty.four|63|sixty.three|eleven|\b11\b|four times|each minute|every minute/,"Contrast the number of people crossing with the time people waited.","Cite a count and identify what the students measured."],
+"A Bench by the Bus Stop":[/listen|ask|input|suggest|opinion|consult|feedback|idea|need/,/rider|passenger|bus|people|community/,/bench|shift|rest|daughter|in view|see the bus|puddle/,"Explain whose input should guide neighborhood improvements.","Use one specific need a rider described."],
+"The Seed Swap":[/advice|information|tip|instruction|guidance|label|direction|knowledge|explain/,/seed|plant|garden|grow|famil/,/shade|stairwell|planter|container|peas|beans|card|apartment/,"Explain why planting advice should accompany the seeds.","Describe one family’s growing conditions or what visitors wrote on the cards."],
+"A Quieter Lunchroom":[/chair|pad|furniture/,/quiet|noise|sound|loud|scrap|muffle|hear/,/tile|table|talk|conversation|testing|trial|cleaning|interrupt/,"Identify the change proposed to reduce cafeteria noise.","Describe the sound students noticed or what happened at the test tables."],
+"Mapping the Heat":[/route|walk|path|distance|shortest/,/heat|hot|shade|sun|temperatur|cool|comfort/,/cross|extra block|longer route|wait|signal|thermometer|intersection|one more block/,"Explain why distance alone cannot determine the better walking route.","Describe what happens at the crossing or why the class added a block."],
+"A Recording for the Archive":[/paus|silence|edit|cut|record|hesitation/,/meaning|interpret|understand|memory|remember|tone|preserv|impression|think|reflect|sound/,/immediate|shortened|longer version|librarian|label|both versions|grocery|time to remember/,"Explain how an editing choice can affect what a listener understands.","Compare the speaker’s answer in the two versions."],
+"The Refill Station":[/refill|water|bottle|fountain|station/,/evidence|data|measur|propos|support|persuad|need|access|problem|solu|improv|plan|decision/,/between classes|line grew|passing period|spout|alcove|pipe|timed|longer line|crowd/,"Explain how evidence supports the proposed water station.","Cite the timing study, the hallway line or a location constraint."]
+};
+function evaluateResponse(title,grade,raw){
+ const text=raw.toLowerCase().replace(/\s+/g," ").trim();
+ const [a,b,c,claimTip,detailTip]=guides[title+grade]||guides[title];
+ const enough=new Set(text.match(/[\p{L}\d]+/gu)||[]).size>=6;
+ const claim=enough&&a.test(text)&&b.test(text);
+ const evidence=enough&&c.test(text);
+ const reasoning=text.split(" ").length>=12&&/(because|shows?|suggests?|reveals?|demonstrates?|illustrates?|means?|proves?|helps? (the )?reader|explains?|makes? (it|the)|therefore|as a result|which|so |rather than|instead|even though|implies|highlights?|underscores?|symbolizes?|represents?|indicates?|emphasizes?|connects?|allows?|helps us|by comparing|this is why|that is why).{9,}/.test(text);
+ const structure=grade!=="8"||title===storyTitle||/first|then|later|before|after|finally|begins?|starts?|ends?|contrast|compar|follow|initial|next|while|whereas|order|moves? from|by presenting/.test(text);
+ const example={
+ "The Last Screw":"Explain what the narrator’s actions with the bell tell us about the move.",
+ "What the Tally Missed":"Explain why counting the same person more than once changed what the council learned.",
+ "A Bench by the Bus Stop":"How would a rider’s comment change where volunteers place the bench?",
+ "The Seed Swap":"Explain how planting advice changes a family’s choice of seeds.",
+ "A Quieter Lunchroom":"Explain why the change in conversation matters when judging the pads.",
+ "Mapping the Heat":"Why might a longer walk be more comfortable?",
+ "A Recording for the Archive":"What might listeners assume when a pause disappears?",
+ "The Refill Station":"How does the time available between classes affect the case for a refill station?"
+ }[title];
+ const score=claim?1+Number(evidence&&reasoning&&structure):0;
+ const tips=[claim?"I found language that addresses the prompt.":claimTip,evidence?"I found a detail related to the passage.":detailTip];
+ if(!structure)tips.push("Trace how the writer moves from one detail to the next.");
+ if(!reasoning||!evidence||!claim)tips.push(example+" Try “This detail shows ___ because ___.”");
+ if(score===2)tips.push("I found a possible connection. Reread your evidence to check that it supports your exact claim.");
+ if(raw.trim()&&!/^[A-Z“"‘]/.test(raw.trim()))tips.push("Check your opening capital letter.");
+ if(raw.trim()&&!/[.!?][”"’]?$/.test(raw.trim()))tips.push("Check end punctuation.");
+ return {score,tips};
+}
+function responseKey(){return sections[0]==="Fiction"?state.active:"Writing"}
+function responseTitle(){return sections[0]==="Fiction"?state.lanes[state.active].set.title:state.originalTitle}
+function showScore(){
+ const report=state.reports[responseKey()],box=el("responseFeedback");
+ box.replaceChildren();box.hidden=!report;
+ el("responseLabel").textContent="Short constructed response · "+(report?"Estimated score "+report.score+"/2":"Write and check your answer");
+ if(!report)return;
+ box.append(make("strong","Estimated practice score · "+report.score+" out of 2"));
+ for(const tip of report.tips)box.append(make("p",tip));
+}
+function checkWriting(){
+ const raw=el("writing").value;
+ state.reports[responseKey()]=evaluateResponse(responseTitle(),state.grade,raw);
+ showScore();
+}
+function exportFeedback(){
+ if(el("writing").value.trim())checkWriting();
+ const report=state.reports[responseKey()];
+ return report?["Estimated short response score "+report.score+"/2",...report.tips].join("\n"):"Short response unanswered";
+}
+el("checkResponse").addEventListener("click",checkWriting);
+el("writing").addEventListener("input",()=>{delete state.reports[responseKey()];showScore()});
+
 function switchTo(section){
  if(sections[0]==="Fiction"){
  state.drafts[state.active]=el("writing").value;
@@ -325,7 +398,7 @@ function switchTo(section){
 function render(focus=false) {
   const lane = state.lanes[state.active];
   const set = lane.set;
-  state.syncTask();
+  state.syncTask();showScore();
   el("lanes").replaceChildren(...sections.map(section=>{
     const passed = state.lanes[section].result?.points >= 4;
     const control = button(section+(passed?" · Passed":""),()=>{
@@ -348,7 +421,10 @@ function render(focus=false) {
   const questionHeading = make("h2",lane.review?"Review your answers":"Question "+(lane.index+1)+" of 5");
   questionHeading.tabIndex = -1;
   question.replaceChildren(make("p",state.active+" · Attempt "+(lane.attempt+1),"tag"),questionHeading);
-  if (lane.result) question.append(make("p","Score "+lane.result.points+"/5","notice"));
+  if (lane.result) {
+    question.append(make("p","Score "+lane.result.points+"/5","notice"));
+    question.append(button("View short response and feedback",()=>{const panel=el("writing").parentElement;panel.open=true;panel.scrollIntoView({block:"start"})}));
+  }
   const navigator = make("nav",null,"question-nav");
   navigator.setAttribute("aria-label","Question numbers");
   set.questions.forEach((_,index)=>{
@@ -380,7 +456,9 @@ function render(focus=false) {
     question.append(answerInput(lane,item));
     if (lane.result) {
       const feedback = lane.result.items[lane.index];
+
       const panel = make("div",null,feedback.correct?"notice":"feedback");
+      if(item.type==="combine")panel.append(make("p","Sentence combining · "+Number(feedback.correct)+"/1"));
       panel.append(make("strong",feedback.correct?"Correct":item.type==="combine"?"Compare with the model":"Best answer"),make("p",feedback.model),make("p",feedback.explanation));
       question.append(panel);
       if (lane.result.next) controls.append(button(sections[0]==="Fiction"?"Retry passage":"Try another set",()=>{
@@ -430,14 +508,14 @@ el("join").addEventListener("submit", event=>{
     el("task").textContent+=" Support your answer with evidence from “"+text.title+".”";
     el("sourceCopy").textContent=text.paragraphs.join(" ");
   }
-  state.syncTask=syncTask; state.drafts={};
+  state.syncTask=syncTask; state.drafts={}; state.reports={}; state.originalTitle=original.title;
   let copy=el("sourceCopy");
   if(!copy){copy=make("blockquote");copy.id="sourceCopy";el("task").after(copy)}
   copy.textContent=original.paragraphs.join(" ");
   el("saveWork").onclick=()=>{
     const a=make("a");
     a.download="ELAR-"+state.active+"-"+state.day+".txt";
-    a.href=URL.createObjectURL(new Blob([[el("daily-label").textContent,...sections.map(k=>k+" · "+state.lanes[k].set.title+" · "+(state.lanes[k].result?state.lanes[k].result.points+"/5":"Pending")),el("task").textContent,copy.textContent,el("writing").value].join("\n\n")],{type:"text/plain"}));
+    a.href=URL.createObjectURL(new Blob([[el("daily-label").textContent,...sections.map(k=>k+" · "+state.lanes[k].set.title+" · "+(state.lanes[k].result?state.lanes[k].result.points+"/5":"Pending")),el("task").textContent,copy.textContent,el("writing").value,exportFeedback(),...sections.flatMap(k=>state.lanes[k].result?.items.map((f,i)=>k+" "+(i+1)+" · "+(f.correct?"Correct":"Review")+" · "+f.model+" — "+f.explanation)||[])].join("\n\n")],{type:"text/plain"}));
     a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
   };
   el("daily-label").textContent = "Grade "+grade+" · "+state.day;
